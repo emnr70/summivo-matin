@@ -1,0 +1,18 @@
+name: Banniere du matin
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 6 * * *"
+      timezone: "Europe/Paris"
+permissions:
+  contents: read
+jobs:
+  envoyer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 envoyer.py
+        env:
+          SUMMIVO_WEBHOOK: ${{ secrets.SUMMIVO_WEBHOOK }}
+          ATTENDRE: ${{ github.event_name == 'schedule' && 'oui' || 'non' }}
