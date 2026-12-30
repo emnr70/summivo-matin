@@ -2,17 +2,59 @@ name: Banniere du matin
 on:
   workflow_dispatch:
   schedule:
-    - cron: "43 6 * * *"
+    - cron: "37 6 * * *"
+      timezone: "Europe/Paris"
+    - cron: "47 6 * * *"
+      timezone: "Europe/Paris"
+    - cron: "7 7 * * *"
+      timezone: "Europe/Paris"
+    - cron: "37 7 * * *"
+      timezone: "Europe/Paris"
+    - cron: "17 8 * * *"
       timezone: "Europe/Paris"
 permissions:
   contents: read
+concurrency:
+  group: banniere-du-matin
+  cancel-in-progress: false
 jobs:
   envoyer:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - run: python3 envoyer.py
+      - name: Regarder l'heure
+        id: jour
+        env:
+          EVENEMENT: ${{ github.event_name }}
+        run: |
+          heure=$(TZ=Europe/Paris date +%-H)
+          matin=non
+          if [ "$heure" -ge 6 ] && [ "$heure" -lt 12 ]; then matin=oui; fi
+          envoi=$matin
+          if [ "$EVENEMENT" = "workflow_dispatch" ]; then envoi=oui; fi
+          echo "date=$(TZ=Europe/Paris date +%F)" >> "$GITHUB_OUTPUT"
+          echo "matin=$matin" >> "$GITHUB_OUTPUT"
+          echo "envoi=$envoi" >> "$GITHUB_OUTPUT"
+          echo "ok" > envoye.txt
+      - name: Deja envoyee aujourd'hui ?
+        id: deja
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@v5
+        with:
+          path: envoye.txt
+          key: banniere-${{ steps.jour.outputs.date }}
+          lookup-only: true
+      - name: Envoyer la banniere
+        id: envoi
+        if: steps.jour.outputs.envoi == 'oui' && steps.deja.outputs.cache-hit != 'true'
+        run: python3 envoyer.py
         env:
           SUMMIVO_WEBHOOK: ${{ secrets.SUMMIVO_WEBHOOK }}
           ATTENDRE: ${{ github.event_name == 'schedule' && 'oui' || 'non' }}
+      - name: Noter que c'est fait
+        if: steps.envoi.outcome == 'success' && steps.jour.outputs.matin == 'oui'
+        uses: actions/cache/save@v5
+        with:
+          path: envoye.txt
+          key: banniere-${{ steps.jour.outputs.date }}
