@@ -1,7 +1,18 @@
 name: Banniere du matin
 on:
   workflow_dispatch:
+    inputs:
+      auto:
+        description: "Laisse sur non pour un test"
+        required: false
+        default: "non"
+  # GitHub peut lancer un horaire avec des heures de retard : on essaie souvent.
+  # Rien ne part avant 7 h ni apres midi, et une seule banniere par matin.
   schedule:
+    - cron: "23 17-23 * * *"
+      timezone: "Europe/Paris"
+    - cron: "23 0-5 * * *"
+      timezone: "Europe/Paris"
     - cron: "37 6 * * *"
       timezone: "Europe/Paris"
     - cron: "47 6 * * *"
@@ -11,6 +22,10 @@ on:
     - cron: "37 7 * * *"
       timezone: "Europe/Paris"
     - cron: "17 8 * * *"
+      timezone: "Europe/Paris"
+    - cron: "17 9 * * *"
+      timezone: "Europe/Paris"
+    - cron: "17 10 * * *"
       timezone: "Europe/Paris"
 permissions:
   contents: read
@@ -26,20 +41,20 @@ jobs:
       - name: Regarder l'heure
         id: jour
         env:
-          EVENEMENT: ${{ github.event_name }}
+          AUTO: ${{ (github.event_name == 'schedule' || inputs.auto == 'oui') && 'oui' || 'non' }}
         run: |
-          heure=$(TZ=Europe/Paris date +%-H)
+          heure=$(TZ=Europe/Paris date +%-H%M)
           matin=non
-          if [ "$heure" -ge 6 ] && [ "$heure" -lt 12 ]; then matin=oui; fi
+          if [ "$heure" -ge 630 ] && [ "$heure" -lt 1200 ]; then matin=oui; fi
           envoi=$matin
-          if [ "$EVENEMENT" = "workflow_dispatch" ]; then envoi=oui; fi
+          if [ "$AUTO" = "non" ]; then envoi=oui; fi
           echo "date=$(TZ=Europe/Paris date +%F)" >> "$GITHUB_OUTPUT"
           echo "matin=$matin" >> "$GITHUB_OUTPUT"
           echo "envoi=$envoi" >> "$GITHUB_OUTPUT"
           echo "ok" > envoye.txt
       - name: Deja envoyee aujourd'hui ?
         id: deja
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || inputs.auto == 'oui'
         uses: actions/cache/restore@v5
         with:
           path: envoye.txt
@@ -51,7 +66,7 @@ jobs:
         run: python3 envoyer.py
         env:
           SUMMIVO_WEBHOOK: ${{ secrets.SUMMIVO_WEBHOOK }}
-          ATTENDRE: ${{ github.event_name == 'schedule' && 'oui' || 'non' }}
+          ATTENDRE: ${{ (github.event_name == 'schedule' || inputs.auto == 'oui') && 'oui' || 'non' }}
       - name: Noter que c'est fait
         if: steps.envoi.outcome == 'success' && steps.jour.outputs.matin == 'oui'
         uses: actions/cache/save@v5
