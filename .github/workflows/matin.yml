@@ -1,47 +1,81 @@
-#!/usr/bin/env python3
-"""Envoie la banniere du jour dans Discord avec un webhook. L'image seule, sans texte."""
-import json, os, sys, time, urllib.error, urllib.request, uuid
-from datetime import datetime
-from pathlib import Path
-from zoneinfo import ZoneInfo
-
-ZONE = ZoneInfo("Europe/Paris")
-
-
-def main():
-    url = os.environ.get("SUMMIVO_WEBHOOK", "").strip()
-    if not url.startswith(("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/")):
-        sys.exit("Secret SUMMIVO_WEBHOOK absent ou incorrect : colle l'URL du webhook Discord.")
-    images = sorted((Path(__file__).resolve().parent / "bannieres").glob("*.png"))
-    if not images:
-        sys.exit("Dossier bannieres vide ou absent.")
-    # Une image par jour, dans l'ordre : le tour complet dure 30 jours.
-    image = images[datetime.now(ZONE).toordinal() % len(images)]
-
-    lim = uuid.uuid4().hex
-    # flags 4096 = message silencieux (pas de notification pour les membres).
-    corps = {"flags": 4096, "allowed_mentions": {"parse": []},
-             "attachments": [{"id": 0, "filename": image.name, "description": "Summivo daily motivation"}]}
-    data = (f'--{lim}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
-            f'Content-Type: application/json\r\n\r\n{json.dumps(corps)}\r\n'
-            f'--{lim}\r\nContent-Disposition: form-data; name="files[0]"; filename="{image.name}"\r\n'
-            f'Content-Type: image/png\r\n\r\n').encode() + image.read_bytes() + f"\r\n--{lim}--\r\n".encode()
-    for essai in range(4):
-        req = urllib.request.Request(url, data=data, method="POST", headers={
-            "Content-Type": "multipart/form-data; boundary=" + lim,
-            "User-Agent": "DiscordBot (https://discord.com, 1.0)"})
-        try:
-            with urllib.request.urlopen(req, timeout=60):
-                print("Envoyée :", image.name)
-                return
-        except urllib.error.HTTPError as e:
-            if e.code != 429 and e.code < 500:
-                sys.exit(f"Discord a refusé l'envoi (erreur {e.code}). Vérifie le webhook.")
-        except urllib.error.URLError as e:
-            print("Connexion impossible :", e.reason)
-        time.sleep(10 * (essai + 1))
-    sys.exit("Discord ne répond pas. Nouvel essai au prochain lancement.")
-
-
-if __name__ == "__main__":
-    main()
+name: Banniere du matin
+on:
+  # Bouton "Run workflow" : envoie une banniere tout de suite.
+  workflow_dispatch:
+  # GitHub a souvent des heures de retard : on essaie toutes les heures.
+  # Une seule banniere part par jour, a 7 h ou au premier essai apres 7 h.
+  schedule:
+    - cron: "23 * * * *"
+permissions:
+  contents: read
+concurrency:
+  group: banniere-${{ github.event_name }}
+  cancel-in-progress: false
+jobs:
+  envoyer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      TZ: Europe/Paris
+    steps:
+      - uses: actions/checkout@v5
+      - name: Regarder l'heure
+        id: jour
+        env:
+          AUTO: ${{ github.event_name == 'schedule' && 'oui' || 'non' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jour=$(date +%F)
+          maintenant=$(date +%s)
+          debut=$(date -d "$jour 07:00" +%s)
+          fin=$(date -d "$jour 18:00" +%s)
+          attente=0
+          envoi=oui
+          compte=oui
+          if [ "$maintenant" -ge "$fin" ]; then
+            compte=non
+            if [ "$AUTO" = "oui" ]; then envoi=non; fi
+          elif [ "$maintenant" -lt "$debut" ]; then
+            if [ "$AUTO" = "oui" ]; then
+              # Depot public : minutes gratuites, on peut attendre 7 h longtemps.
+              # Depot prive : minutes limitees, on attend 30 min au plus.
+              prive=$(gh api "repos/$GITHUB_REPOSITORY" --jq .private || echo true)
+              max=1800
+              if [ "$prive" = "false" ]; then max=20700; fi
+              attente=$((debut - maintenant))
+              if [ "$attente" -gt "$max" ]; then envoi=non; fi
+            else
+              compte=non
+            fi
+          fi
+          echo "Il est $(date +%H:%M) a Paris. Envoi : $envoi. Attente : $((attente / 60)) min."
+          {
+            echo "date=$jour"
+            echo "attente=$attente"
+            echo "envoi=$envoi"
+            echo "compte=$compte"
+          } >> "$GITHUB_OUTPUT"
+          echo "ok" > envoye.txt
+      - name: Deja envoyee aujourd'hui ?
+        id: deja
+        if: github.event_name == 'schedule' && steps.jour.outputs.envoi == 'oui'
+        uses: actions/cache/restore@v5
+        with:
+          path: envoye.txt
+          key: banniere-${{ steps.jour.outputs.date }}
+          lookup-only: true
+      - name: Envoyer la banniere
+        id: envoi
+        if: steps.jour.outputs.envoi == 'oui' && steps.deja.outputs.cache-hit != 'true'
+        run: |
+          sleep "$ATTENTE"
+          python3 envoyer.py
+        env:
+          ATTENTE: ${{ steps.jour.outputs.attente }}
+          SUMMIVO_WEBHOOK: ${{ secrets.SUMMIVO_WEBHOOK }}
+      - name: Noter que c'est fait
+        if: steps.envoi.outcome == 'success' && steps.jour.outputs.compte == 'oui'
+        uses: actions/cache/save@v5
+        with:
+          path: envoye.txt
+          key: banniere-${{ steps.jour.outputs.date }}
